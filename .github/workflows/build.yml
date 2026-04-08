@@ -1,0 +1,103 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DEARBUD_BUILD_TESTS=ON -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64"
+
+      - name: Build
+        run: cmake --build build --config Release -j$(sysctl -n hw.ncpu)
+
+      - name: Run tests
+        run: cd build && ctest --output-on-failure
+
+      - name: List artifacts
+        run: find build/Earbud_artefacts -type f | head -30
+
+      - name: Create install directory structure
+        run: |
+          mkdir -p pkg-root/Library/Audio/Plug-Ins/VST3
+          mkdir -p pkg-root/Library/Audio/Plug-Ins/Components
+          mkdir -p pkg-root/Applications
+
+          # Copy VST3
+          cp -R build/Earbud_artefacts/Release/VST3/Earbud.vst3 pkg-root/Library/Audio/Plug-Ins/VST3/ 2>/dev/null || \
+          cp -R build/Earbud_artefacts/VST3/Earbud.vst3 pkg-root/Library/Audio/Plug-Ins/VST3/
+
+          # Copy AU if it exists
+          cp -R build/Earbud_artefacts/Release/AU/Earbud.component pkg-root/Library/Audio/Plug-Ins/Components/ 2>/dev/null || \
+          cp -R build/Earbud_artefacts/AU/Earbud.component pkg-root/Library/Audio/Plug-Ins/Components/ 2>/dev/null || true
+
+          # Copy Standalone app
+          cp -R build/Earbud_artefacts/Release/Standalone/Earbud.app pkg-root/Applications/ 2>/dev/null || \
+          cp -R build/Earbud_artefacts/Standalone/Earbud pkg-root/Applications/Earbud.app 2>/dev/null || true
+
+      - name: Build macOS installer (.pkg)
+        run: |
+          pkgbuild \
+            --root pkg-root \
+            --identifier com.earbudaudio.earbud \
+            --version ${{ github.ref_name }} \
+            --install-location / \
+            Earbud-macOS.pkg
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Earbud-macOS
+          path: Earbud-macOS.pkg
+
+      - name: Upload VST3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Earbud-VST3-macOS
+          path: pkg-root/Library/Audio/Plug-Ins/VST3/
+
+      - name: Upload Standalone artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Earbud-Standalone-macOS
+          path: pkg-root/Applications/
+
+  release:
+    needs: [build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS installer
+        uses: actions/download-artifact@v4
+        with:
+          name: Earbud-macOS
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Earbud-macOS.pkg
+          generate_release_notes: true
+          body: |
+            ## Install
+
+            1. Download **Earbud-macOS.pkg** below
+            2. Double-click to install
+            3. It installs:
+               - **VST3** → `/Library/Audio/Plug-Ins/VST3/Earbud.vst3`
+               - **AU** → `/Library/Audio/Plug-Ins/Components/Earbud.component`
+               - **Standalone app** → `/Applications/Earbud.app`
+            4. Open your DAW and scan for new plugins, or just run the Earbud app
+
+            If macOS blocks it: System Settings → Privacy & Security → click "Open Anyway"
