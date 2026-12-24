@@ -1,5 +1,7 @@
 # Earbud
 
+[![Build](https://github.com/ACHultman/earbud/actions/workflows/build.yml/badge.svg)](https://github.com/ACHultman/earbud/actions/workflows/build.yml)
+
 A DAW plugin that estimates how loud my headphones are in dB SPL and keeps a running noise dose. It builds as VST3, AU and a standalone app.
 
 It is a prototype. It is not a medical or safety device, and its numbers are only as good as the calibration described below.
@@ -113,6 +115,6 @@ None of this says anything about acoustic accuracy. The tests cover the arithmet
 - **Host compatibility.** CI validates the plugin with pluginval and auval. There is no recorded testing in specific DAWs.
 - **Loading the session's state again**, for example through undo in some hosts, restores the dose saved in that state.
 
-## License
+## Licence
 
 AGPL-3.0. See [LICENSE](LICENSE). Earbud is built with [JUCE](https://juce.com), which is used here under its AGPLv3 option.
