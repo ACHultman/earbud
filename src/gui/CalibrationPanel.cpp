@@ -10,7 +10,9 @@ CalibrationPanel::CalibrationPanel(EarbudProcessor& p)
     cancelButton.onClick = [this]()
     {
         processor.getCalibrationManager().cancelCalibration();
-        awaitingSplInput = false;
+        awaitingTone = false;
+        hideSplInput();
+        statusLabel.setText("", juce::dontSendNotification);
     };
     cancelButton.setVisible(false);
     addAndMakeVisible(cancelButton);
@@ -37,8 +39,8 @@ CalibrationPanel::CalibrationPanel(EarbudProcessor& p)
     addAndMakeVisible(profileNameField);
 
     // Show current profile
-    auto& profile = processor.getActiveProfile();
-    if (profile.offsetDb != 0.0f)
+    const auto profile = processor.getActiveProfile();
+    if (profile.calibrated)
         profileLabel.setText("Profile: " + profile.name + " (offset: " + juce::String(profile.offsetDb, 1) + " dB)",
                               juce::dontSendNotification);
     else
@@ -83,68 +85,66 @@ void CalibrationPanel::resized()
 void CalibrationPanel::timerCallback()
 {
     auto& mgr = processor.getCalibrationManager();
-    auto state = mgr.getState();
 
-    switch (state)
+    switch (mgr.getState())
     {
         case CalibrationState::Idle:
             calibrateButton.setEnabled(true);
-            cancelButton.setVisible(false);
-            if (!awaitingSplInput)
-                statusLabel.setText("", juce::dontSendNotification);
-            break;
-
-        case CalibrationState::WaitingForMic:
-            calibrateButton.setEnabled(false);
-            cancelButton.setVisible(true);
-            statusLabel.setText("Waiting for sidechain mic... (level: " + juce::String(mgr.getMicLevel(), 1) + " dB)",
-                                 juce::dontSendNotification);
+            if (! awaitingTone)
+            {
+                cancelButton.setVisible(false);
+                if (! awaitingSplInput)
+                    statusLabel.setText("", juce::dontSendNotification);
+            }
             break;
 
         case CalibrationState::PlayingTone:
-        case CalibrationState::Measuring:
-            statusLabel.setText("Measuring... " + juce::String(static_cast<int>(mgr.getProgress() * 100)) + "%",
+            awaitingTone = false;
+            calibrateButton.setEnabled(false);
+            cancelButton.setVisible(true);
+            statusLabel.setText("Playing 1 kHz tone... " + juce::String(static_cast<int>(mgr.getProgress() * 100.0f)) + "%",
                                  juce::dontSendNotification);
             break;
 
         case CalibrationState::Complete:
-            if (!awaitingSplInput)
+            awaitingTone = false;
+            calibrateButton.setEnabled(true);
+            if (! awaitingSplInput)
             {
                 awaitingSplInput = true;
-                statusLabel.setText("Done! Enter measured SPL:", juce::dontSendNotification);
+                statusLabel.setText("Enter the SPL you read:", juce::dontSendNotification);
                 splInputField.setVisible(true);
                 applySplButton.setVisible(true);
                 profileNameField.setVisible(true);
                 cancelButton.setVisible(true);
             }
             break;
-
-        case CalibrationState::Error:
-            statusLabel.setText("Error: mic timeout", juce::dontSendNotification);
-            cancelButton.setVisible(true);
-            break;
     }
 }
 
-void CalibrationPanel::startCalibration()
+void CalibrationPanel::hideSplInput()
 {
     awaitingSplInput = false;
     splInputField.setVisible(false);
     applySplButton.setVisible(false);
     profileNameField.setVisible(false);
+}
 
-    auto& mgr = processor.getCalibrationManager();
-    mgr.startCalibration(processor.getSampleRate());
+void CalibrationPanel::startCalibration()
+{
+    hideSplInput();
 
-    // Auto-start measurement (user should have sidechain set up already)
-    // In a more polished version, we'd wait for the user to confirm mic is ready
-    mgr.startMeasurement();
+    // The audio thread starts the tone on its next block. If the host is not
+    // running audio, nothing plays and the status line says so.
+    awaitingTone = true;
+    cancelButton.setVisible(true);
+    statusLabel.setText("Waiting for the host to run audio...", juce::dontSendNotification);
+    processor.getCalibrationManager().startCalibration();
 }
 
 void CalibrationPanel::finishCalibration()
 {
-    auto splText = splInputField.getText();
-    float splValue = splText.getFloatValue();
+    const float splValue = splInputField.getText().getFloatValue();
 
     if (splValue < 20.0f || splValue > 140.0f)
     {
@@ -152,11 +152,8 @@ void CalibrationPanel::finishCalibration()
         return;
     }
 
-    auto& mgr = processor.getCalibrationManager();
-    mgr.setMeasuredSpl(splValue);
-
-    auto profile = mgr.getResult();
-    auto name = profileNameField.getText();
+    auto profile = CalibrationManager::makeProfile(splValue);
+    const auto name = profileNameField.getText();
     profile.name = name.isEmpty() ? "Default" : name;
 
     processor.setCalibrationProfile(profile);
@@ -165,11 +162,7 @@ void CalibrationPanel::finishCalibration()
                           juce::dontSendNotification);
     statusLabel.setText("Calibrated!", juce::dontSendNotification);
 
-    awaitingSplInput = false;
-    splInputField.setVisible(false);
-    applySplButton.setVisible(false);
-    profileNameField.setVisible(false);
+    hideSplInput();
     cancelButton.setVisible(false);
-
-    mgr.cancelCalibration();  // Return to idle
+    processor.getCalibrationManager().cancelCalibration();  // back to idle
 }

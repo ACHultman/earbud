@@ -3,51 +3,46 @@
 void AutoMute::prepareToPlay(double sampleRate, int /*blockSize*/)
 {
     currentSampleRate = sampleRate;
-    muteGain.reset(sampleRate, 0.005);  // 5ms ramp
-    muteGain.setCurrentAndTargetValue(1.0f);
+    muteGain.reset(sampleRate, kRampSeconds);
     setReleaseTimeMs(2000.0f);
+    reset();
+}
+
+void AutoMute::reset()
+{
+    muted = false;
+    muteSamplesRemaining = 0;
+    muteGain.setCurrentAndTargetValue(1.0f);
 }
 
 void AutoMute::setReleaseTimeMs(float ms)
 {
-    releaseTimeSamples = static_cast<int>(ms / 1000.0 * currentSampleRate);
+    releaseTimeSamples = static_cast<int>(static_cast<double>(ms) / 1000.0 * currentSampleRate);
 }
 
 void AutoMute::processMute(juce::AudioBuffer<float>& buffer, float currentPeakSpl)
 {
-    if (!enabled)
+    const int numSamples = buffer.getNumSamples();
+
+    if (! enabled)
     {
         if (muted)
         {
-            muteGain.setTargetValue(1.0f);
             muted = false;
             muteSamplesRemaining = 0;
+            muteGain.setTargetValue(1.0f);
         }
-        // Apply any remaining smoothing
-        if (muteGain.isSmoothing())
-        {
-            for (int i = 0; i < buffer.getNumSamples(); ++i)
-            {
-                float gain = muteGain.getNextValue();
-                for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
-                    buffer.getWritePointer(ch)[i] *= gain;
-            }
-        }
-        return;
     }
-
-    // Check if we should trigger mute
-    if (currentPeakSpl > thresholdSpl)
+    else if (currentPeakSpl > thresholdSpl)
     {
         muted = true;
         muteSamplesRemaining = releaseTimeSamples;
         muteGain.setTargetValue(0.0f);
     }
-
-    // Count down release
-    if (muted && muteSamplesRemaining > 0)
+    else if (muted)
     {
-        muteSamplesRemaining -= buffer.getNumSamples();
+        muteSamplesRemaining -= numSamples;
+
         if (muteSamplesRemaining <= 0)
         {
             muted = false;
@@ -55,11 +50,18 @@ void AutoMute::processMute(juce::AudioBuffer<float>& buffer, float currentPeakSp
         }
     }
 
-    // Apply gain (smoothed to avoid clicks)
-    for (int i = 0; i < buffer.getNumSamples(); ++i)
+    // Unity gain and not ramping: leave the audio untouched.
+    if (! muteGain.isSmoothing() && juce::exactlyEqual(muteGain.getTargetValue(), 1.0f))
+        return;
+
+    float* const* channels = buffer.getArrayOfWritePointers();
+    const int numChannels = buffer.getNumChannels();
+
+    for (int i = 0; i < numSamples; ++i)
     {
-        float gain = muteGain.getNextValue();
-        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
-            buffer.getWritePointer(ch)[i] *= gain;
+        const float gain = muteGain.getNextValue();
+
+        for (int ch = 0; ch < numChannels; ++ch)
+            channels[ch][i] *= gain;
     }
 }

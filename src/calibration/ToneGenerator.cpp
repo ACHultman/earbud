@@ -3,11 +3,10 @@
 
 void ToneGenerator::start(float frequencyHz, float amplitudeDbfs, double sampleRate, float durationSeconds)
 {
-    frequency = frequencyHz;
     amplitude = std::pow(10.0f, amplitudeDbfs / 20.0f);
     phase = 0.0;
     phaseIncrement = 2.0 * juce::MathConstants<double>::pi * static_cast<double>(frequencyHz) / sampleRate;
-    remainingSamples = static_cast<int>(durationSeconds * static_cast<float>(sampleRate));
+    remainingSamples = static_cast<int>(static_cast<double>(durationSeconds) * sampleRate);
     active = true;
 }
 
@@ -22,15 +21,17 @@ void ToneGenerator::fillBuffer(juce::AudioBuffer<float>& buffer, int startSample
     if (!active)
         return;
 
-    int samplesToWrite = std::min(numSamples, remainingSamples);
+    const int samplesToWrite = std::min(numSamples, remainingSamples);
+    float* const* channels = buffer.getArrayOfWritePointers();
+    const int numChannels = buffer.getNumChannels();
 
     for (int i = 0; i < samplesToWrite; ++i)
     {
         float sample = amplitude * static_cast<float>(std::sin(phase));
         phase += phaseIncrement;
 
-        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
-            buffer.getWritePointer(ch)[startSample + i] += sample;
+        for (int ch = 0; ch < numChannels; ++ch)
+            channels[ch][startSample + i] += sample;
     }
 
     remainingSamples -= samplesToWrite;

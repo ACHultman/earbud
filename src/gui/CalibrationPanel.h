@@ -16,6 +16,7 @@ private:
     void timerCallback() override;
     void startCalibration();
     void finishCalibration();
+    void hideSplInput();
 
     EarbudProcessor& processor;
 
@@ -28,4 +29,5 @@ private:
     juce::TextEditor profileNameField;
 
     bool awaitingSplInput = false;
+    bool awaitingTone = false;
 };

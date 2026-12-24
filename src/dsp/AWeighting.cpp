@@ -1,132 +1,106 @@
 #include "AWeighting.h"
 #include <cmath>
+#include <complex>
+
+namespace
+{
+    // Pole frequencies of the analogue prototype, IEC 61672-1.
+    constexpr double kF1 = 20.598997;
+    constexpr double kF2 = 107.65265;
+    constexpr double kF3 = 737.86223;
+    constexpr double kF4 = 12194.217;
+    constexpr double kPi = 3.14159265358979323846;
+}
 
 void AWeighting::prepareToPlay(double sampleRate, int /*blockSize*/)
 {
+    jassert(sampleRate > 0.0);
     currentSampleRate = sampleRate;
-    computeCoefficients(sampleRate);
+
+    // Bilinear transform with s = (1 - z^-1) / (1 + z^-1), pre-warped per pole.
+    // The pole frequency is kept below Nyquist so the section stays stable at
+    // sample rates the plugin does not otherwise support.
+    auto prewarp = [sampleRate](double f)
+    {
+        return std::tan(kPi * std::min(f, 0.49 * sampleRate) / sampleRate);
+    };
+
+    // H(s) = s / (s + w)
+    auto highPass = [](double w) { return Section{ 1.0 / (1.0 + w), -1.0 / (1.0 + w), (w - 1.0) / (1.0 + w) }; };
+    // H(s) = w / (s + w)
+    auto lowPass  = [](double w) { return Section{ w / (1.0 + w), w / (1.0 + w), (w - 1.0) / (1.0 + w) }; };
+
+    sections[0] = highPass(prewarp(kF1));
+    sections[1] = highPass(prewarp(kF1));
+    sections[2] = highPass(prewarp(kF2));
+    sections[3] = highPass(prewarp(kF3));
+    sections[4] = lowPass(prewarp(kF4));
+    sections[5] = lowPass(prewarp(kF4));
+
+    // Normalise to exactly 0 dB at 1 kHz.
+    gain = 1.0;
+    gain = std::pow(10.0, -getMagnitudeDb(1000.0) / 20.0);
+
+    reset();
     prepared = true;
 }
 
 void AWeighting::reset()
 {
-    for (int i = 0; i < kNumStages; ++i)
-    {
-        stages[i].reset();
-        stagesR[i].reset();
-    }
+    for (auto& channelState : state)
+        for (auto& s : channelState)
+            s = 0.0;
 }
 
-void AWeighting::computeCoefficients(double fs)
+double AWeighting::getMagnitudeDb(double frequencyHz) const
 {
-    // IEC 61672:2003 A-weighting filter
-    // Analog prototype pole/zero frequencies:
-    //   f1 = 20.598997  Hz  (double pole)
-    //   f2 = 107.65265  Hz  (single pole)
-    //   f3 = 737.86223  Hz  (single pole)
-    //   f4 = 12194.217  Hz  (double pole)
-    //   plus 2 zeros at 0 Hz (DC blocking, from s^4 numerator)
-    //
-    // We implement this as 4 biquad stages using pre-warped bilinear transform.
+    const std::complex<double> zInv = std::polar(1.0, -2.0 * kPi * frequencyHz / currentSampleRate);
+    std::complex<double> h(gain, 0.0);
 
-    const double pi = juce::MathConstants<double>::pi;
+    for (const auto& s : sections)
+        h *= (s.b0 + s.b1 * zInv) / (1.0 + s.a1 * zInv);
 
-    // Pre-warp analog frequencies to digital
-    auto prewarp = [&](double f) { return std::tan(pi * f / fs); };
+    return 20.0 * std::log10(std::abs(h));
+}
 
-    double w1 = prewarp(20.598997);
-    double w2 = prewarp(107.65265);
-    double w3 = prewarp(737.86223);
-    double w4 = prewarp(12194.217);
-
-    // Stage 1: High-pass second-order (double pole at f1, double zero at DC)
-    // H(s) = s^2 / (s + w1)^2
+double AWeighting::referenceMagnitudeDb(double frequencyHz)
+{
+    auto response = [](double f)
     {
-        double a0 = 1.0 + 2.0 * w1 + w1 * w1;
-        float b0 = static_cast<float>(1.0 / a0);
-        float b1 = static_cast<float>(-2.0 / a0);
-        float b2 = static_cast<float>(1.0 / a0);
-        float a1 = static_cast<float>((2.0 * w1 * w1 - 2.0) / a0);
-        float a2 = static_cast<float>((1.0 - 2.0 * w1 + w1 * w1) / a0);
+        const double f2 = f * f;
+        return (kF4 * kF4 * f2 * f2)
+               / ((f2 + kF1 * kF1) * (f2 + kF4 * kF4) * std::sqrt((f2 + kF2 * kF2) * (f2 + kF3 * kF3)));
+    };
 
-        auto coeffs = juce::dsp::IIR::Coefficients<float>::Ptr(
-            new juce::dsp::IIR::Coefficients<float>(b0, b1, b2, 1.0f, a1, a2));
-        stages[0].coefficients = coeffs;
-        stagesR[0].coefficients = coeffs;
-    }
-
-    // Stage 2: Low-pass second-order (double pole at f4)
-    // H(s) = w4^2 / (s + w4)^2
-    {
-        double a0 = 1.0 + 2.0 * w4 + w4 * w4;
-        float b0 = static_cast<float>(w4 * w4 / a0);
-        float b1 = static_cast<float>(2.0 * w4 * w4 / a0);
-        float b2 = static_cast<float>(w4 * w4 / a0);
-        float a1 = static_cast<float>((2.0 * w4 * w4 - 2.0) / a0);
-        float a2 = static_cast<float>((1.0 - 2.0 * w4 + w4 * w4) / a0);
-
-        auto coeffs = juce::dsp::IIR::Coefficients<float>::Ptr(
-            new juce::dsp::IIR::Coefficients<float>(b0, b1, b2, 1.0f, a1, a2));
-        stages[1].coefficients = coeffs;
-        stagesR[1].coefficients = coeffs;
-    }
-
-    // Stage 3: High-pass first-order at f2 (single pole, single zero at DC)
-    // Implemented as biquad with one unity pair
-    // H(s) = s / (s + w2)
-    {
-        double a0 = 1.0 + w2;
-        float b0 = static_cast<float>(1.0 / a0);
-        float b1 = static_cast<float>(-1.0 / a0);
-        float b2 = 0.0f;
-        float a1 = static_cast<float>((w2 - 1.0) / a0);
-        float a2 = 0.0f;
-
-        auto coeffs = juce::dsp::IIR::Coefficients<float>::Ptr(
-            new juce::dsp::IIR::Coefficients<float>(b0, b1, b2, 1.0f, a1, a2));
-        stages[2].coefficients = coeffs;
-        stagesR[2].coefficients = coeffs;
-    }
-
-    // Stage 4: High-pass first-order at f3 (single pole, single zero at DC)
-    // H(s) = s / (s + w3)
-    {
-        double a0 = 1.0 + w3;
-        float b0 = static_cast<float>(1.0 / a0);
-        float b1 = static_cast<float>(-1.0 / a0);
-        float b2 = 0.0f;
-        float a1 = static_cast<float>((w3 - 1.0) / a0);
-        float a2 = 0.0f;
-
-        auto coeffs = juce::dsp::IIR::Coefficients<float>::Ptr(
-            new juce::dsp::IIR::Coefficients<float>(b0, b1, b2, 1.0f, a1, a2));
-        stages[3].coefficients = coeffs;
-        stagesR[3].coefficients = coeffs;
-    }
-
-    // Note: The overall gain normalization for A-weighting (so that 1 kHz = 0 dB)
-    // is handled by computing the filter response at 1 kHz and applying a
-    // compensating gain. For real-time use, we normalize post-measurement in
-    // SplEstimator by computing the 1 kHz gain once at prepareToPlay.
+    return 20.0 * std::log10(response(frequencyHz) / response(1000.0));
 }
 
 void AWeighting::processBlock(juce::AudioBuffer<float>& buffer)
 {
-    if (!prepared)
+    if (! prepared)
         return;
 
     const int numSamples = buffer.getNumSamples();
-    const int numChannels = buffer.getNumChannels();
+    const int numChannels = juce::jmin(buffer.getNumChannels(), kMaxChannels);
 
     for (int ch = 0; ch < numChannels; ++ch)
     {
         float* data = buffer.getWritePointer(ch);
-        auto& filterBank = (ch == 0) ? stages : stagesR;
+        double* s = state[ch];
 
-        for (int stage = 0; stage < kNumStages; ++stage)
+        for (int i = 0; i < numSamples; ++i)
         {
-            for (int i = 0; i < numSamples; ++i)
-                data[i] = filterBank[stage].processSample(data[i]);
+            double x = gain * static_cast<double>(data[i]);
+
+            // Transposed direct form II, first order.
+            for (int k = 0; k < kNumSections; ++k)
+            {
+                const double y = sections[k].b0 * x + s[k];
+                s[k] = sections[k].b1 * x - sections[k].a1 * y;
+                x = y;
+            }
+
+            data[i] = static_cast<float>(x);
         }
     }
 }

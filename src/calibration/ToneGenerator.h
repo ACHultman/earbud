@@ -12,7 +12,6 @@ public:
     void fillBuffer(juce::AudioBuffer<float>& buffer, int startSample, int numSamples);
 
 private:
-    float frequency = 1000.0f;
     float amplitude = 0.1f;  // linear
     double phase = 0.0;
     double phaseIncrement = 0.0;

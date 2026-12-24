@@ -2,7 +2,7 @@
 
 EarbudEditor::EarbudEditor(EarbudProcessor& p)
     : AudioProcessorEditor(&p),
-      processor(p),
+      earbud(p),
       calibrationPanel(p)
 {
     setLookAndFeel(&lookAndFeel);
@@ -49,14 +49,14 @@ EarbudEditor::EarbudEditor(EarbudProcessor& p)
     // Auto-mute controls
     addAndMakeVisible(autoMuteToggle);
     autoMuteAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.apvts, "autoMuteEnabled", autoMuteToggle);
+        earbud.apvts, "autoMuteEnabled", autoMuteToggle);
 
     autoMuteThresholdSlider.setSliderStyle(juce::Slider::LinearHorizontal);
     autoMuteThresholdSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 60, 20);
-    autoMuteThresholdSlider.setTextValueSuffix(" dBA");
+    autoMuteThresholdSlider.setTextValueSuffix(" dB peak");
     addAndMakeVisible(autoMuteThresholdSlider);
     thresholdAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
-        processor.apvts, "autoMuteThreshold", autoMuteThresholdSlider);
+        earbud.apvts, "autoMuteThreshold", autoMuteThresholdSlider);
 
     autoMuteThresholdLabel.setText("Mute Threshold:", juce::dontSendNotification);
     autoMuteThresholdLabel.setFont(juce::FontOptions(12.0f));
@@ -64,7 +64,7 @@ EarbudEditor::EarbudEditor(EarbudProcessor& p)
     addAndMakeVisible(autoMuteThresholdLabel);
 
     // Reset button
-    resetSessionButton.onClick = [this]() { processor.resetExposureSession(); };
+    resetSessionButton.onClick = [this]() { earbud.resetExposureSession(); };
     addAndMakeVisible(resetSessionButton);
 
     // Warning overlay on top
@@ -85,10 +85,11 @@ void EarbudEditor::paint(juce::Graphics& g)
 
     // Section dividers
     g.setColour(juce::Colour(0xff333344));
-    g.drawHorizontalLine(50, 10.0f, getWidth() - 10.0f);
-    g.drawHorizontalLine(310, 10.0f, getWidth() - 10.0f);
-    g.drawHorizontalLine(410, 10.0f, getWidth() - 10.0f);
-    g.drawHorizontalLine(510, 10.0f, getWidth() - 10.0f);
+    const float right = static_cast<float>(getWidth()) - 10.0f;
+    g.drawHorizontalLine(50, 10.0f, right);
+    g.drawHorizontalLine(310, 10.0f, right);
+    g.drawHorizontalLine(410, 10.0f, right);
+    g.drawHorizontalLine(510, 10.0f, right);
 }
 
 void EarbudEditor::resized()
@@ -145,19 +146,22 @@ void EarbudEditor::resized()
 
 void EarbudEditor::timerCallback()
 {
-    float spl = processor.currentSplDba.load();
-    float peak = processor.currentPeakSplDba.load();
-    float dose = processor.currentDosePercent.load();
-    float leq = processor.currentLeq.load();
-    float rmsDbfs = processor.currentRmsDbfs.load();
-    bool muted = processor.isMuted.load();
+    const float spl = earbud.currentSpl.load();
+    const float peak = earbud.currentPeakSpl.load();
+    const float dose = earbud.currentDosePercent.load();
+    const float leq = earbud.currentLeq.load();
+    const float rmsDbfs = earbud.currentRmsDbfs.load();
+    const bool muted = earbud.isMuted.load();
+    const bool isCalibrated = earbud.isCalibrated();
 
-    bool isCalibrated = processor.getActiveProfile().offsetDb != 0.0f;
+    // The readout follows the A-Weighting parameter. Leq and dose are always A-weighted.
+    const bool aWeighted = earbud.apvts.getRawParameterValue("aWeightingEnabled")->load() > 0.5f;
+    const juce::String unit = aWeighted ? " dBA" : " dBZ";
 
     if (isCalibrated)
     {
-        splReadout.setText(juce::String(spl, 1) + " dBA", juce::dontSendNotification);
-        peakReadout.setText("Peak: " + juce::String(peak, 1) + " dBA", juce::dontSendNotification);
+        splReadout.setText(juce::String(spl, 1) + unit, juce::dontSendNotification);
+        peakReadout.setText("Peak: " + juce::String(peak, 1) + " dB (unweighted)", juce::dontSendNotification);
         leqReadout.setText("Leq: " + juce::String(leq, 1) + " dBA", juce::dontSendNotification);
     }
     else
@@ -173,8 +177,7 @@ void EarbudEditor::timerCallback()
     exposureMeter.setDosePercent(dose);
     doseLabel.setText("Dose: " + juce::String(dose, 1) + "%", juce::dontSendNotification);
 
-    auto& tracker = processor.getExposureTracker();
-    double remaining = tracker.getRemainingTimeAtCurrentLevel();
+    const double remaining = earbud.remainingSeconds.load();
     if (remaining < 86400.0 && isCalibrated)
     {
         int hours = static_cast<int>(remaining / 3600.0);
@@ -187,15 +190,15 @@ void EarbudEditor::timerCallback()
         timeRemainingLabel.setText("Time remaining: --", juce::dontSendNotification);
     }
 
-    double elapsed = tracker.getElapsedTime();
+    const double elapsed = earbud.sessionSeconds.load();
     int elHours = static_cast<int>(elapsed / 3600.0);
     int elMins = static_cast<int>(std::fmod(elapsed, 3600.0) / 60.0);
     sessionTimeLabel.setText("Session: " + juce::String(elHours) + "h " + juce::String(elMins) + "m",
                               juce::dontSendNotification);
 
     // Warning overlay logic
-    float warningThreshold = processor.apvts.getRawParameterValue("warningThreshold")->load();
-    bool showWarning = (isCalibrated && spl > warningThreshold) || dose > 80.0f || muted;
+    const float warningThreshold = earbud.apvts.getRawParameterValue("warningThreshold")->load();
+    const bool showWarning = (isCalibrated && spl > warningThreshold) || dose > 80.0f || muted;
     warningOverlay.setVisible(showWarning);
     if (showWarning)
         warningOverlay.setWarningText(muted ? "AUTO-MUTED" : (dose > 80.0f ? "EXPOSURE WARNING" : "LOUD!"));

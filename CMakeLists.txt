@@ -3,23 +3,16 @@ project(Earbud VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(EARBUD_BUILD_TESTS "Build unit tests" ON)
+option(EARBUD_WARNINGS_AS_ERRORS "Treat warnings in Earbud's own sources as errors" OFF)
+set(EARBUD_SANITIZER "" CACHE STRING "Sanitizer for the unit tests: empty, address (ASan + UBSan) or thread")
+set_property(CACHE EARBUD_SANITIZER PROPERTY STRINGS "" address thread)
 
 add_subdirectory(libs/JUCE)
 
-juce_add_plugin(Earbud
-    COMPANY_NAME           "EarbudAudio"
-    PLUGIN_MANUFACTURER_CODE Erba
-    PLUGIN_CODE             Erbd
-    FORMATS                 VST3 AU Standalone
-    PRODUCT_NAME            "Earbud"
-    IS_SYNTH                FALSE
-    NEEDS_MIDI_INPUT        FALSE
-    NEEDS_MIDI_OUTPUT       FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-    COPY_PLUGIN_AFTER_BUILD FALSE
-)
-
-target_sources(Earbud PRIVATE
+set(EARBUD_SOURCES
     src/PluginProcessor.cpp
     src/PluginEditor.cpp
     src/dsp/AWeighting.cpp
@@ -35,13 +28,41 @@ target_sources(Earbud PRIVATE
     src/gui/WarningOverlay.cpp
     src/gui/LookAndFeel.cpp
 )
+list(TRANSFORM EARBUD_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+
+# JUCE compiles its modules as part of each target that uses them. Warnings as
+# errors therefore go on Earbud's own files, not on the target.
+function(earbud_warnings_as_errors)
+    if(EARBUD_WARNINGS_AS_ERRORS)
+        if(MSVC)
+            set_property(SOURCE ${ARGN} APPEND PROPERTY COMPILE_OPTIONS /WX)
+        else()
+            set_property(SOURCE ${ARGN} APPEND PROPERTY COMPILE_OPTIONS -Werror)
+        endif()
+    endif()
+endfunction()
+
+juce_add_plugin(Earbud
+    COMPANY_NAME           "EarbudAudio"
+    PLUGIN_MANUFACTURER_CODE Erba
+    PLUGIN_CODE             Erbd
+    FORMATS                 VST3 AU Standalone
+    PRODUCT_NAME            "Earbud"
+    IS_SYNTH                FALSE
+    NEEDS_MIDI_INPUT        FALSE
+    NEEDS_MIDI_OUTPUT       FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+)
+
+target_sources(Earbud PRIVATE ${EARBUD_SOURCES})
+earbud_warnings_as_errors(${EARBUD_SOURCES})
 
 target_include_directories(Earbud PRIVATE src)
 
 target_link_libraries(Earbud
     PRIVATE
         juce::juce_audio_utils
-        juce::juce_dsp
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
@@ -52,10 +73,8 @@ target_compile_definitions(Earbud PUBLIC
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0
 )
 
-option(EARBUD_BUILD_TESTS "Build unit tests" ON)
 if(EARBUD_BUILD_TESTS)
     enable_testing()
     add_subdirectory(test)
