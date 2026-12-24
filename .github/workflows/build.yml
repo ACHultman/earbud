@@ -7,97 +7,273 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PLUGINVAL_VERSION: v1.0.4
+  # 10 is pluginval's strictest level.
+  PLUGINVAL_STRICTNESS: 10
+
 jobs:
   build-macos:
     runs-on: macos-latest
+    env:
+      PLUGINVAL_SHA256: 3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DEARBUD_BUILD_TESTS=ON -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64"
+        run: >
+          cmake -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DEARBUD_BUILD_TESTS=ON
+          -DEARBUD_WARNINGS_AS_ERRORS=ON
+          -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64"
 
+      # An explicit job count: with Makefiles, a bare --parallel means unlimited jobs.
       - name: Build
-        run: cmake --build build --config Release -j$(sysctl -n hw.ncpu)
+        run: cmake --build build --config Release --parallel "$(sysctl -n hw.ncpu)"
 
       - name: Run tests
-        run: cd build && ctest --output-on-failure
+        run: ctest --test-dir build --output-on-failure
 
-      - name: List artifacts
-        run: find build/Earbud_artefacts -type f | head -30
+      - name: Download pluginval
+        run: |
+          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/${PLUGINVAL_VERSION}/pluginval_macOS.zip"
+          echo "${PLUGINVAL_SHA256}  pluginval.zip" | shasum -a 256 -c -
+          unzip -q pluginval.zip
+
+      - name: pluginval (VST3)
+        run: >
+          pluginval.app/Contents/MacOS/pluginval
+          --strictness-level "${PLUGINVAL_STRICTNESS}"
+          --validate-in-process --timeout-ms 600000
+          --validate build/Earbud_artefacts/Release/VST3/Earbud.vst3
+
+      - name: Register the AU
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/Earbud_artefacts/Release/AU/Earbud.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+
+      - name: auval (AU)
+        run: auval -v aufx Erbd Erba
+
+      - name: pluginval (AU)
+        run: >
+          pluginval.app/Contents/MacOS/pluginval
+          --strictness-level "${PLUGINVAL_STRICTNESS}"
+          --validate-in-process --timeout-ms 600000
+          --validate ~/Library/Audio/Plug-Ins/Components/Earbud.component
 
       - name: Create install directory structure
         run: |
           mkdir -p pkg-root/Library/Audio/Plug-Ins/VST3
           mkdir -p pkg-root/Library/Audio/Plug-Ins/Components
           mkdir -p pkg-root/Applications
+          cp -R build/Earbud_artefacts/Release/VST3/Earbud.vst3 pkg-root/Library/Audio/Plug-Ins/VST3/
+          cp -R build/Earbud_artefacts/Release/AU/Earbud.component pkg-root/Library/Audio/Plug-Ins/Components/
+          cp -R build/Earbud_artefacts/Release/Standalone/Earbud.app pkg-root/Applications/
 
-          # Copy VST3
-          cp -R build/Earbud_artefacts/Release/VST3/Earbud.vst3 pkg-root/Library/Audio/Plug-Ins/VST3/ 2>/dev/null || \
-          cp -R build/Earbud_artefacts/VST3/Earbud.vst3 pkg-root/Library/Audio/Plug-Ins/VST3/
-
-          # Copy AU if it exists
-          cp -R build/Earbud_artefacts/Release/AU/Earbud.component pkg-root/Library/Audio/Plug-Ins/Components/ 2>/dev/null || \
-          cp -R build/Earbud_artefacts/AU/Earbud.component pkg-root/Library/Audio/Plug-Ins/Components/ 2>/dev/null || true
-
-          # Copy Standalone app
-          cp -R build/Earbud_artefacts/Release/Standalone/Earbud.app pkg-root/Applications/ 2>/dev/null || \
-          cp -R build/Earbud_artefacts/Standalone/Earbud pkg-root/Applications/Earbud.app 2>/dev/null || true
-
+      # The installer is not signed and not notarized.
       - name: Build macOS installer (.pkg)
         run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.0"
+          fi
           pkgbuild \
             --root pkg-root \
             --identifier com.earbudaudio.earbud \
-            --version ${{ github.ref_name }} \
+            --version "${VERSION}" \
             --install-location / \
             Earbud-macOS.pkg
 
       - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Earbud-macOS
           path: Earbud-macOS.pkg
 
       - name: Upload VST3 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Earbud-VST3-macOS
           path: pkg-root/Library/Audio/Plug-Ins/VST3/
 
       - name: Upload Standalone artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Earbud-Standalone-macOS
           path: pkg-root/Applications/
 
+  build-linux:
+    runs-on: ubuntu-24.04
+    env:
+      PLUGINVAL_SHA256: c01c49d8063965c4c2dea8324468336768f5c9139e0b1caebde14c2400b55352
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+
+      - name: Install JUCE dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build xvfb \
+            libasound2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev \
+            libglu1-mesa-dev mesa-common-dev
+
+      - name: Configure
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DEARBUD_BUILD_TESTS=ON
+          -DEARBUD_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run tests
+        run: xvfb-run -a ctest --test-dir build --output-on-failure
+
+      - name: Download pluginval
+        run: |
+          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/${PLUGINVAL_VERSION}/pluginval_Linux.zip"
+          echo "${PLUGINVAL_SHA256}  pluginval.zip" | sha256sum -c -
+          unzip -q pluginval.zip
+
+      - name: pluginval (VST3)
+        run: >
+          xvfb-run -a ./pluginval
+          --strictness-level "${PLUGINVAL_STRICTNESS}"
+          --validate-in-process --timeout-ms 600000
+          --validate build/Earbud_artefacts/Release/VST3/Earbud.vst3
+
+  build-windows:
+    runs-on: windows-latest
+    env:
+      PLUGINVAL_SHA256: c08e61ce3b96db41636f8ec7e76f4c7e2c13ebdac7fa1b5a1f52b4f32ec715ab
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+
+      - name: Configure
+        run: cmake -B build -DEARBUD_BUILD_TESTS=ON -DEARBUD_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Download pluginval
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/$env:PLUGINVAL_VERSION/pluginval_Windows.zip" -OutFile pluginval.zip
+          $hash = (Get-FileHash pluginval.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:PLUGINVAL_SHA256) { throw "pluginval checksum mismatch: $hash" }
+          Expand-Archive pluginval.zip -DestinationPath .
+
+      # pluginval.exe is a GUI-subsystem program. PowerShell does not wait for
+      # those, so the step would pass before the validation had finished.
+      - name: pluginval (VST3)
+        shell: bash
+        run: |
+          ./pluginval.exe --strictness-level "${PLUGINVAL_STRICTNESS}" --validate-in-process --timeout-ms 600000 \
+            --validate "build/Earbud_artefacts/Release/VST3/Earbud.vst3" 2>&1 | tee pluginval.log
+          status=${PIPESTATUS[0]}
+          grep -q '^SUCCESS' pluginval.log || { echo "pluginval did not report SUCCESS"; exit 1; }
+          exit "${status}"
+
+  sanitizers:
+    name: tests (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ASan + UBSan
+            sanitizer: address
+          - name: TSan
+            sanitizer: thread
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+      UBSAN_OPTIONS: print_stacktrace=1
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+
+      - name: Install JUCE dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build xvfb \
+            libasound2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev \
+            libglu1-mesa-dev mesa-common-dev
+
+      # ThreadSanitizer cannot map its shadow memory with the runner's default ASLR entropy.
+      - name: Lower ASLR entropy
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      - name: Configure
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DEARBUD_BUILD_TESTS=ON
+          -DEARBUD_WARNINGS_AS_ERRORS=ON
+          -DEARBUD_SANITIZER=${{ matrix.sanitizer }}
+
+      - name: Build tests
+        run: cmake --build build --target EarbudTests --parallel
+
+      - name: Run tests
+        run: xvfb-run -a build/test/EarbudTests
+
   release:
-    needs: [build-macos]
+    needs: [build-macos, build-linux, build-windows, sanitizers]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Download macOS installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: Earbud-macOS
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: Earbud-macOS.pkg
           generate_release_notes: true
           body: |
-            ## Install
+            ## Install (macOS)
 
-            1. Download **Earbud-macOS.pkg** below
-            2. Double-click to install
-            3. It installs:
-               - **VST3** → `/Library/Audio/Plug-Ins/VST3/Earbud.vst3`
-               - **AU** → `/Library/Audio/Plug-Ins/Components/Earbud.component`
-               - **Standalone app** → `/Applications/Earbud.app`
-            4. Open your DAW and scan for new plugins, or just run the Earbud app
+            The installer is not signed and not notarized. Gatekeeper will refuse to open it on a double-click.
+            To run it anyway: try to open it once, then go to System Settings → Privacy & Security and click "Open Anyway".
+            It asks for an administrator password because it writes to `/Library`.
 
-            If macOS blocks it: System Settings → Privacy & Security → click "Open Anyway"
+            It installs:
+            - VST3 → `/Library/Audio/Plug-Ins/VST3/Earbud.vst3`
+            - AU → `/Library/Audio/Plug-Ins/Components/Earbud.component`
+            - Standalone app → `/Applications/Earbud.app`
+
+            Earbud is a prototype. It is not a medical or safety device. See the README for what it measures and its limits.
