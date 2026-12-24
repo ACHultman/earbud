@@ -1,13 +1,33 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+namespace
+{
+    const juce::Identifier kStateVersionId { "stateVersion" };
+    const juce::Identifier kProfileId { "calibrationProfile" };
+    const juce::Identifier kLegacyExposureId { "exposureData" };
+    const juce::Identifier kExposureId { "Exposure" };
+    const juce::Identifier kDoseId { "dose" };
+    const juce::Identifier kEnergyId { "energy" };
+    const juce::Identifier kSecondsId { "seconds" };
+    const juce::Identifier kSavedAtId { "savedAtMs" };
+
+    constexpr int kMinScratchSamples = 512;
+}
+
+static_assert(std::atomic<float>::is_always_lock_free, "level handoff must be lock free");
+static_assert(std::atomic<double>::is_always_lock_free, "level handoff must be lock free");
+
 EarbudProcessor::EarbudProcessor()
     : AudioProcessor(BusesProperties()
           .withInput("Input", juce::AudioChannelSet::stereo(), true)
-          .withOutput("Output", juce::AudioChannelSet::stereo(), true)
-          .withInput("Sidechain", juce::AudioChannelSet::mono(), false)),
+          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "Parameters", createParameterLayout())
 {
+    autoMuteEnabledParam = apvts.getRawParameterValue("autoMuteEnabled");
+    autoMuteThresholdParam = apvts.getRawParameterValue("autoMuteThreshold");
+    aWeightingEnabledParam = apvts.getRawParameterValue("aWeightingEnabled");
+    integrationTimeParam = apvts.getRawParameterValue("integrationTime");
 }
 
 EarbudProcessor::~EarbudProcessor() {}
@@ -40,30 +60,34 @@ juce::AudioProcessorValueTreeState::ParameterLayout EarbudProcessor::createParam
 void EarbudProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
-    currentBlockSize = samplesPerBlock;
 
     aWeighting.prepareToPlay(sampleRate, samplesPerBlock);
-    splEstimator.prepareToPlay(sampleRate, samplesPerBlock);
+    weightedEstimator.prepareToPlay(sampleRate, samplesPerBlock);
+    unweightedEstimator.prepareToPlay(sampleRate, samplesPerBlock);
     autoMute.prepareToPlay(sampleRate, samplesPerBlock);
+    calibrationManager.prepareToPlay(sampleRate);
 
-    scratchBuffer.setSize(2, samplesPerBlock);
+    // Blocks larger than this are processed in pieces, so processBlock never allocates.
+    scratchBuffer.setSize(SplEstimator::kMaxChannels, juce::jmax(samplesPerBlock, kMinScratchSamples));
 }
 
 void EarbudProcessor::releaseResources()
 {
+    reset();
+}
+
+void EarbudProcessor::reset()
+{
     aWeighting.reset();
+    weightedEstimator.reset();
+    unweightedEstimator.reset();
+    autoMute.reset();
 }
 
 bool EarbudProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 {
-    const auto& mainInput = layouts.getMainInputChannelSet();
-    const auto& mainOutput = layouts.getMainOutputChannelSet();
-
-    if (mainInput != juce::AudioChannelSet::stereo()
-        || mainOutput != juce::AudioChannelSet::stereo())
-        return false;
-
-    return true;
+    return layouts.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
+        && layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
 }
 
 void EarbudProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -71,109 +95,207 @@ void EarbudProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     juce::ScopedNoDenormals noDenormals;
 
     const int numSamples = buffer.getNumSamples();
-    const float blockTimeSec = static_cast<float>(numSamples) / static_cast<float>(currentSampleRate);
+    const int maxChunk = scratchBuffer.getNumSamples();
 
-    // Get sidechain buffer if available
-    auto sidechainInput = getBusBuffer(buffer, true, 1);
-
-    // Handle calibration mode
-    if (calibrationManager.getState() != CalibrationState::Idle)
-    {
-        auto mainOutput = getBusBuffer(buffer, false, 0);
-        calibrationManager.processCalibrationBlock(
-            sidechainInput, mainOutput, numSamples, currentSampleRate);
+    if (numSamples == 0 || maxChunk == 0)
         return;
+
+    // The calibration tone replaces the programme. Nothing is measured while it plays.
+    if (calibrationManager.processBlock(buffer))
+        return;
+
+    // An offline render is not heard. It must not add dose and must not be muted.
+    if (isNonRealtime())
+        return;
+
+    const bool useAWeighting = aWeightingEnabledParam->load() > 0.5f;
+    const bool useFastIntegration = integrationTimeParam->load() < 0.5f;
+    const float integrationMs = useFastIntegration ? 125.0f : 1000.0f;
+    const float offsetDb = calibrationOffsetDb.load();
+    const bool isCalibratedNow = calibrated.load();
+
+    weightedEstimator.setIntegrationTimeMs(integrationMs);
+    unweightedEstimator.setIntegrationTimeMs(integrationMs);
+    weightedEstimator.setCalibrationOffset(offsetDb);
+    unweightedEstimator.setCalibrationOffset(offsetDb);
+    autoMute.setEnabled(isCalibratedNow && autoMuteEnabledParam->load() > 0.5f);
+    autoMute.setThresholdSpl(autoMuteThresholdParam->load());
+
+    for (int start = 0; start < numSamples; start += maxChunk)
+    {
+        juce::AudioBuffer<float> chunk(buffer.getArrayOfWritePointers(), buffer.getNumChannels(),
+                                       start, juce::jmin(maxChunk, numSamples - start));
+        processChunk(chunk, isCalibratedNow);
     }
 
-    // SPL measurement on scratch buffer (non-destructive)
-    auto mainInput = getBusBuffer(buffer, true, 0);
-    scratchBuffer.setSize(mainInput.getNumChannels(), numSamples, false, false, true);
-    for (int ch = 0; ch < mainInput.getNumChannels(); ++ch)
-        scratchBuffer.copyFrom(ch, 0, mainInput, ch, 0, numSamples);
+    const auto& displayed = useAWeighting ? weightedEstimator : unweightedEstimator;
+    currentSpl.store(displayed.getCurrentSpl());
+    currentRmsDbfs.store(displayed.getCurrentRmsDbfs());
+    currentPeakSpl.store(unweightedEstimator.getCurrentPeakSpl());
+    lastWeightedSpl.store(weightedEstimator.getCurrentSpl());
+    isMuted.store(autoMute.isMuted());
 
-    bool useAWeighting = apvts.getRawParameterValue("aWeightingEnabled")->load() > 0.5f;
-    if (useAWeighting)
-        aWeighting.processBlock(scratchBuffer);
+    // Fold this block's exposure into the shared totals. If another thread
+    // holds the lock, the block stays in pendingExposure until the next call.
+    const juce::SpinLock::ScopedTryLockType lock(exposureLock);
 
-    bool useFastIntegration = apvts.getRawParameterValue("integrationTime")->load() < 0.5f;
-    splEstimator.setIntegrationTimeMs(useFastIntegration ? 125.0f : 1000.0f);
-    splEstimator.setCalibrationOffset(activeProfile.offsetDb);
-    splEstimator.processBlock(scratchBuffer);
+    if (lock.isLocked())
+    {
+        exposureTracker.add(pendingExposure.getTotals());
+        pendingExposure.resetSession();
+        publishExposure();
+    }
+}
 
-    // Update exposure tracker
-    float splDba = splEstimator.getCurrentSplDba();
-    exposureTracker.update(splDba, blockTimeSec);
+void EarbudProcessor::processChunk(juce::AudioBuffer<float>& chunk, bool isCalibratedNow)
+{
+    const int numSamples = chunk.getNumSamples();
+    const int numChannels = juce::jmin(chunk.getNumChannels(), scratchBuffer.getNumChannels());
 
-    // Auto-mute
-    bool autoMuteOn = apvts.getRawParameterValue("autoMuteEnabled")->load() > 0.5f;
-    float muteThreshold = apvts.getRawParameterValue("autoMuteThreshold")->load();
-    autoMute.setEnabled(autoMuteOn);
-    autoMute.setThresholdSpl(muteThreshold);
+    // Unweighted path: sample peak and the dBZ readout.
+    unweightedEstimator.processBlock(chunk);
 
-    auto mainOutput = getBusBuffer(buffer, false, 0);
-    autoMute.processMute(mainOutput, splEstimator.getCurrentPeakSplDba());
+    // A-weighted path on a copy, so the audio itself is not filtered.
+    for (int ch = 0; ch < numChannels; ++ch)
+        scratchBuffer.copyFrom(ch, 0, chunk, ch, 0, numSamples);
 
-    // Publish to GUI thread
-    currentSplDba.store(splDba);
-    currentPeakSplDba.store(splEstimator.getCurrentPeakSplDba());
-    currentRmsDbfs.store(splEstimator.getCurrentRmsDbfs());
+    juce::AudioBuffer<float> weighted(scratchBuffer.getArrayOfWritePointers(), numChannels, numSamples);
+    aWeighting.processBlock(weighted);
+    weightedEstimator.processBlock(weighted);
+
+    // Dose uses the equivalent level of the block, always A-weighted. It does
+    // not depend on the Fast/Slow setting or on the readout weighting.
+    if (isCalibratedNow)
+        pendingExposure.update(weightedEstimator.getBlockLeqSpl(),
+                               static_cast<double>(numSamples) / currentSampleRate);
+
+    autoMute.processMute(chunk, unweightedEstimator.getCurrentPeakSpl());
+}
+
+void EarbudProcessor::publishExposure()
+{
     currentDosePercent.store(exposureTracker.getDosePercent());
     currentLeq.store(exposureTracker.getLeq());
-    isMuted.store(autoMute.isMuted());
+    sessionSeconds.store(exposureTracker.getElapsedTime());
+    remainingSeconds.store(exposureTracker.getRemainingTimeAtLevel(lastWeightedSpl.load()));
+}
+
+//==============================================================================
+CalibrationProfile EarbudProcessor::getActiveProfile() const
+{
+    const juce::ScopedLock lock(profileLock);
+    return activeProfile;
 }
 
 void EarbudProcessor::setCalibrationProfile(const CalibrationProfile& profile)
 {
-    activeProfile = profile;
+    {
+        const juce::ScopedLock lock(profileLock);
+        activeProfile = profile;
+    }
+
+    calibrationOffsetDb.store(profile.offsetDb);
+    calibrated.store(profile.calibrated);
 }
 
 void EarbudProcessor::resetExposureSession()
 {
+    const juce::SpinLock::ScopedLockType lock(exposureLock);
     exposureTracker.resetSession();
+    publishExposure();
 }
 
+ExposureTracker::Totals EarbudProcessor::getExposureTotals() const
+{
+    const juce::SpinLock::ScopedLockType lock(exposureLock);
+    return exposureTracker.getTotals();
+}
+
+bool EarbudProcessor::isSameLocalDay(juce::int64 a, juce::int64 b)
+{
+    const juce::Time ta(a), tb(b);
+    return ta.getYear() == tb.getYear() && ta.getDayOfYear() == tb.getDayOfYear();
+}
+
+//==============================================================================
 void EarbudProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
 
-    // Save calibration profile
-    auto profileState = activeProfile.toVar();
-    state.setProperty("calibrationProfile", juce::JSON::toString(profileState), nullptr);
+    state.setProperty(kStateVersionId, kStateVersion, nullptr);
+    state.setProperty(kProfileId, juce::JSON::toString(getActiveProfile().toVar()), nullptr);
 
-    // Save exposure data
-    state.setProperty("exposureData", juce::String(exposureTracker.serialize()), nullptr);
+    // The dose is stamped with the wall-clock time so that a session opened on
+    // a later day does not bring an old dose back.
+    const auto totals = getExposureTotals();
+    juce::ValueTree exposure(kExposureId);
+    exposure.setProperty(kDoseId, totals.dose, nullptr);
+    exposure.setProperty(kEnergyId, totals.energy, nullptr);
+    exposure.setProperty(kSecondsId, totals.seconds, nullptr);
+    exposure.setProperty(kSavedAtId, juce::Time::currentTimeMillis(), nullptr);
+    state.removeChild(state.getChildWithName(kExposureId), nullptr);
+    state.appendChild(exposure, nullptr);
 
-    std::unique_ptr<juce::XmlElement> xml(state.createXml());
-    copyXmlToBinary(*xml, destData);
+    if (auto xml = state.createXml())
+        copyXmlToBinary(*xml, destData);
 }
 
 void EarbudProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
-    std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
-    if (xml != nullptr)
+    const auto xml = getXmlFromBinary(data, sizeInBytes);
+
+    if (xml == nullptr)
+        return;
+
+    auto state = juce::ValueTree::fromXml(*xml);
+
+    if (! state.isValid() || ! state.hasType(apvts.state.getType()))
+        return;
+
+    const int version = state.getProperty(kStateVersionId, 0);
+
+    const auto profileJson = state.getProperty(kProfileId).toString();
+
+    if (profileJson.isNotEmpty())
     {
-        auto state = juce::ValueTree::fromXml(*xml);
-        if (state.isValid())
+        auto profile = CalibrationProfile::fromVar(juce::JSON::parse(profileJson));
+
+        // Version 0 computed the offset from the peak level of the calibration
+        // tone, but the meter reads RMS, so it read 3.01 dB low. Correct it.
+        if (version == 0 && profile.calibrated)
+            profile.offsetDb += CalibrationManager::kSineCrestFactorDb;
+
+        setCalibrationProfile(profile);
+    }
+
+    // Version 0 exposure data was accumulated with the under-reading meter and
+    // carries no date, so it is dropped. Later versions are restored only if
+    // they were saved today. Otherwise the current totals are left alone.
+    const auto exposure = state.getChildWithName(kExposureId);
+
+    if (version >= 1 && exposure.isValid())
+    {
+        ExposureTracker::Totals totals;
+        totals.dose = exposure.getProperty(kDoseId, 0.0);
+        totals.energy = exposure.getProperty(kEnergyId, 0.0);
+        totals.seconds = exposure.getProperty(kSecondsId, 0.0);
+        const juce::int64 savedAt = exposure.getProperty(kSavedAtId, 0);
+
+        if (isSameLocalDay(savedAt, juce::Time::currentTimeMillis()))
         {
-            // Restore calibration profile
-            auto profileJson = state.getProperty("calibrationProfile").toString();
-            if (profileJson.isNotEmpty())
-            {
-                auto profileVar = juce::JSON::parse(profileJson);
-                activeProfile = CalibrationProfile::fromVar(profileVar);
-            }
+            const juce::SpinLock::ScopedLockType lock(exposureLock);
 
-            // Restore exposure data
-            auto exposureJson = state.getProperty("exposureData").toString();
-            if (exposureJson.isNotEmpty())
-                exposureTracker.deserialize(exposureJson.toStdString());
-
-            // Remove custom properties before restoring APVTS
-            state.removeProperty("calibrationProfile", nullptr);
-            state.removeProperty("exposureData", nullptr);
-            apvts.replaceState(state);
+            if (exposureTracker.setTotals(totals))
+                publishExposure();
         }
     }
+
+    // Only the parameters go back into the APVTS.
+    state.removeProperty(kStateVersionId, nullptr);
+    state.removeProperty(kProfileId, nullptr);
+    state.removeProperty(kLegacyExposureId, nullptr);
+    state.removeChild(exposure, nullptr);
+    apvts.replaceState(state);
 }
 
 juce::AudioProcessorEditor* EarbudProcessor::createEditor()

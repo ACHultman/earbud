@@ -1,4 +1,9 @@
-// Catch2 v3 provides its own main via Catch2WithMain
-// This file exists for any shared test utilities
+#include <catch2/catch_session.hpp>
+#include <juce_events/juce_events.h>
 
-#include <catch2/catch_test_macros.hpp>
+int main(int argc, char* argv[])
+{
+    // The processor's parameter tree needs a message manager to exist.
+    const juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    return Catch::Session().run(argc, argv);
+}

@@ -20,7 +20,7 @@ public:
 private:
     void timerCallback() override;
 
-    EarbudProcessor& processor;
+    EarbudProcessor& earbud;
 
     EarbudLookAndFeel lookAndFeel;
 
