@@ -20,6 +20,7 @@ public:
     void releaseResources() override;
     void reset() override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlock;   // keep the double-precision overload visible
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
