@@ -52,13 +52,13 @@ EarbudEditor::EarbudEditor(EarbudProcessor& p)
         earbud.apvts, "autoMuteEnabled", autoMuteToggle);
 
     autoMuteThresholdSlider.setSliderStyle(juce::Slider::LinearHorizontal);
-    autoMuteThresholdSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 60, 20);
-    autoMuteThresholdSlider.setTextValueSuffix(" dB peak");
+    autoMuteThresholdSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 20);
+    autoMuteThresholdSlider.setTextValueSuffix(" dB");
     addAndMakeVisible(autoMuteThresholdSlider);
     thresholdAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         earbud.apvts, "autoMuteThreshold", autoMuteThresholdSlider);
 
-    autoMuteThresholdLabel.setText("Mute Threshold:", juce::dontSendNotification);
+    autoMuteThresholdLabel.setText("Mute above peak:", juce::dontSendNotification);
     autoMuteThresholdLabel.setFont(juce::FontOptions(12.0f));
     autoMuteThresholdLabel.setColour(juce::Label::textColourId, juce::Colour(0xffaaaaaa));
     addAndMakeVisible(autoMuteThresholdLabel);
@@ -83,56 +83,55 @@ void EarbudEditor::paint(juce::Graphics& g)
 {
     g.fillAll(juce::Colour(0xff1e1e2e));
 
-    // Section dividers
+    // Section dividers, placed by resized()
     g.setColour(juce::Colour(0xff333344));
     const float right = static_cast<float>(getWidth()) - 10.0f;
-    g.drawHorizontalLine(50, 10.0f, right);
-    g.drawHorizontalLine(310, 10.0f, right);
-    g.drawHorizontalLine(410, 10.0f, right);
-    g.drawHorizontalLine(510, 10.0f, right);
+    for (int y : dividerYs)
+        g.drawHorizontalLine(y, 10.0f, right);
 }
 
 void EarbudEditor::resized()
 {
+    // The section heights below add up to the 590 px left after the margins.
+    const int gap = 15;
     auto area = getLocalBounds().reduced(15);
+    int divider = 0;
+
+    auto nextSection = [&](int height)
+    {
+        auto section = area.removeFromTop(height);
+        if (divider < static_cast<int>(std::size(dividerYs)))
+            dividerYs[divider++] = section.getBottom() + gap / 2;
+        area.removeFromTop(gap);
+        return section;
+    };
 
     // Title
-    titleLabel.setBounds(area.removeFromTop(40));
-    area.removeFromTop(15);
+    titleLabel.setBounds(nextSection(40));
 
     // SPL meter section
-    auto meterSection = area.removeFromTop(245);
+    auto meterSection = nextSection(200);
     splMeter.setBounds(meterSection.removeFromLeft(60));
     meterSection.removeFromLeft(15);
-
-    auto readoutArea = meterSection;
-    splReadout.setBounds(readoutArea.removeFromTop(45));
-    peakReadout.setBounds(readoutArea.removeFromTop(25));
-    leqReadout.setBounds(readoutArea.removeFromTop(25));
-
-    area.removeFromTop(15);
+    splReadout.setBounds(meterSection.removeFromTop(45));
+    peakReadout.setBounds(meterSection.removeFromTop(25));
+    leqReadout.setBounds(meterSection.removeFromTop(25));
 
     // Exposure section
-    auto exposureSection = area.removeFromTop(90);
+    auto exposureSection = nextSection(90);
     exposureMeter.setBounds(exposureSection.removeFromTop(30));
     doseLabel.setBounds(exposureSection.removeFromTop(20));
     timeRemainingLabel.setBounds(exposureSection.removeFromTop(20));
     sessionTimeLabel.setBounds(exposureSection.removeFromTop(20));
 
-    area.removeFromTop(15);
-
     // Calibration section
-    calibrationPanel.setBounds(area.removeFromTop(90));
-
-    area.removeFromTop(15);
+    calibrationPanel.setBounds(nextSection(100));
 
     // Auto-mute section
     auto muteSection = area.removeFromTop(55);
-    auto muteRow1 = muteSection.removeFromTop(25);
-    autoMuteToggle.setBounds(muteRow1.removeFromLeft(120));
-
+    autoMuteToggle.setBounds(muteSection.removeFromTop(25).removeFromLeft(120));
     auto muteRow2 = muteSection.removeFromTop(25);
-    autoMuteThresholdLabel.setBounds(muteRow2.removeFromLeft(100));
+    autoMuteThresholdLabel.setBounds(muteRow2.removeFromLeft(110));
     autoMuteThresholdSlider.setBounds(muteRow2);
 
     area.removeFromTop(10);

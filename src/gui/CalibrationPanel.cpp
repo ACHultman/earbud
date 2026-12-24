@@ -14,8 +14,7 @@ CalibrationPanel::CalibrationPanel(EarbudProcessor& p)
         hideSplInput();
         statusLabel.setText("", juce::dontSendNotification);
     };
-    cancelButton.setVisible(false);
-    addAndMakeVisible(cancelButton);
+    addChildComponent(cancelButton);
 
     statusLabel.setFont(juce::FontOptions(12.0f));
     statusLabel.setColour(juce::Label::textColourId, juce::Colour(0xffcccccc));
@@ -27,16 +26,13 @@ CalibrationPanel::CalibrationPanel(EarbudProcessor& p)
 
     splInputField.setInputRestrictions(6, "0123456789.");
     splInputField.setTextToShowWhenEmpty("SPL dB", juce::Colour(0xff666666));
-    splInputField.setVisible(false);
-    addAndMakeVisible(splInputField);
+    addChildComponent(splInputField);
 
     applySplButton.onClick = [this]() { finishCalibration(); };
-    applySplButton.setVisible(false);
-    addAndMakeVisible(applySplButton);
+    addChildComponent(applySplButton);
 
     profileNameField.setTextToShowWhenEmpty("Profile name", juce::Colour(0xff666666));
-    profileNameField.setVisible(false);
-    addAndMakeVisible(profileNameField);
+    addChildComponent(profileNameField);
 
     // Show current profile
     const auto profile = processor.getActiveProfile();
