@@ -17,6 +17,7 @@ private:
     void startCalibration();
     void finishCalibration();
     void hideSplInput();
+    void refreshProfileLabel();
 
     EarbudProcessor& processor;
 

@@ -34,14 +34,7 @@ CalibrationPanel::CalibrationPanel(EarbudProcessor& p)
     profileNameField.setTextToShowWhenEmpty("Profile name", juce::Colour(0xff666666));
     addChildComponent(profileNameField);
 
-    // Show current profile
-    const auto profile = processor.getActiveProfile();
-    if (profile.calibrated)
-        profileLabel.setText("Profile: " + profile.name + " (offset: " + juce::String(profile.offsetDb, 1) + " dB)",
-                              juce::dontSendNotification);
-    else
-        profileLabel.setText("No calibration profile loaded", juce::dontSendNotification);
-
+    refreshProfileLabel();
     startTimerHz(15);
 }
 
@@ -78,8 +71,19 @@ void CalibrationPanel::resized()
     applySplButton.setBounds(bottomRow.removeFromLeft(60));
 }
 
+void CalibrationPanel::refreshProfileLabel()
+{
+    // Polled, because the host can restore a session while the editor is open.
+    const auto profile = processor.getActiveProfile();
+    profileLabel.setText(profile.calibrated ? "Profile: " + profile.name + " (0 dBFS = " + juce::String(profile.offsetDb, 1) + " dB SPL)"
+                                            : juce::String("No calibration profile loaded"),
+                         juce::dontSendNotification);
+}
+
 void CalibrationPanel::timerCallback()
 {
+    refreshProfileLabel();
+
     auto& mgr = processor.getCalibrationManager();
 
     switch (mgr.getState())
@@ -154,8 +158,7 @@ void CalibrationPanel::finishCalibration()
 
     processor.setCalibrationProfile(profile);
 
-    profileLabel.setText("Profile: " + profile.name + " (offset: " + juce::String(profile.offsetDb, 1) + " dB)",
-                          juce::dontSendNotification);
+    refreshProfileLabel();
     statusLabel.setText("Calibrated!", juce::dontSendNotification);
 
     hideSplInput();
