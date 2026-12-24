@@ -43,6 +43,8 @@ private:
 
     juce::TextButton resetSessionButton{"Reset Session"};
 
+    int dividerYs[4] = {};
+
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> autoMuteAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> thresholdAttachment;
 
