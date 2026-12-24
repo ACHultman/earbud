@@ -1,15 +1,26 @@
 #pragma once
 
 #include <juce_audio_basics/juce_audio_basics.h>
-#include <juce_dsp/juce_dsp.h>
 
+/**
+    Mutes the output for a hold time after the peak level crosses a threshold.
+
+    This is a mute, not a limiter. There is no look-ahead. The decision is made
+    once per processMute() call and the gain then ramps to zero over 5 ms, so
+    the transient that triggers the mute is partly passed to the output.
+
+    Not thread safe. No allocation anywhere.
+*/
 class AutoMute
 {
 public:
-    void prepareToPlay(double sampleRate, int blockSize);
+    static constexpr double kRampSeconds = 0.005;
 
-    void setEnabled(bool enabled) { this->enabled = enabled; }
-    void setThresholdSpl(float dba) { thresholdSpl = dba; }
+    void prepareToPlay(double sampleRate, int blockSize);
+    void reset();
+
+    void setEnabled(bool shouldBeEnabled) { enabled = shouldBeEnabled; }
+    void setThresholdSpl(float db) { thresholdSpl = db; }
     void setReleaseTimeMs(float ms);
 
     void processMute(juce::AudioBuffer<float>& buffer, float currentPeakSpl);
