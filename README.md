@@ -51,3 +51,7 @@ cmake --build build -j$(nproc)
 Outputs are in `build/Earbud_artefacts/` (VST3, AU, Standalone).
 
 Run tests: `cd build && ctest --output-on-failure`
+
+## License
+
+AGPL-3.0. See [LICENSE](LICENSE). Earbud is built with [JUCE](https://juce.com), which is used here under its AGPLv3 option.
