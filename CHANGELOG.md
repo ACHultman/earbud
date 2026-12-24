@@ -2,9 +2,18 @@
 
 Dates are YYYY-MM-DD. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.2.0 - 2026-12-24
 
-These changes are on `main`. They are not in the v0.1.0 installer.
+This release replaces v0.1.0, whose meter read about 5 dB low after calibration. A dose shown by v0.1.0 was roughly a third of the real figure. If you installed v0.1.0, install this over it.
+
+### Breaking
+
+- **The sidechain input bus is gone.** v0.1.0 declared a stereo input, a stereo output and an optional mono sidechain input. v0.2.0 declares the stereo input and output only. The plugin IDs are unchanged, so a host treats it as the same plugin with a different bus layout. A session that routed something to the sidechain loses that routing, and a host that cached the old layout may need a plugin rescan. The sidechain signal was never used for anything, so no measurement changes because of this.
+
+### Upgrading from v0.1.0
+
+- **Saved calibration still loads.** State written by v0.1.0 has no version number. When v0.2.0 loads it, the calibration offset is raised by 3.01 dB to correct the peak/RMS error described below, so a profile made with v0.1.0 stays valid and the meter reads the level you calibrated to.
+- **The saved dose is discarded.** It was accumulated with the under-reading meter and has no date on it.
 
 ### Fixed
 
@@ -24,8 +33,8 @@ These changes are on `main`. They are not in the v0.1.0 installer.
 
 ### Changed
 
-- **The sidechain input is gone.** The microphone signal was never used. Calibration has always been the SPL value typed in by the user. This changes the plugin's bus layout.
-- **Saved state is versioned.** State from v0.1.0 still loads. Its calibration offset is raised by 3.01 dB to correct the error above, so the profile stays valid. Its saved dose is discarded, because it was accumulated with the under-reading meter.
+- The sidechain microphone input is removed (see Breaking). Calibration has always been the SPL value typed in by the user.
+- Saved state carries a version number (see Upgrading from v0.1.0).
 - The dose is saved with a timestamp and restored only on the same local calendar day.
 - Nothing accumulates until the plugin has been calibrated.
 - The peak readout is now an unweighted sample peak. The auto-mute threshold is compared against it.
@@ -38,6 +47,18 @@ These changes are on `main`. They are not in the v0.1.0 installer.
 - CI on macOS, Linux and Windows with warnings as errors on the project's own code, ASan, UBSan and TSan runs of the tests, pluginval at strictness 10, and auval.
 - CMake options `EARBUD_WARNINGS_AS_ERRORS` and `EARBUD_SANITIZER`.
 
+### Known limitations
+
+The README has the full list. The ones that matter most for trusting the numbers:
+
+- The installer is macOS only, and it is not signed and not notarized. Linux and Windows build from source and pass the same tests and pluginval run in CI, but no binaries are published for them.
+- One calibration point, at 1 kHz. Levels at other frequencies are off by however much the headphone's response differs from its 1 kHz level.
+- The calibrated level is treated as a free-field level. No ISO 11904 ear-to-free-field conversion is applied.
+- Only audio that passes through the plugin is counted, and each instance keeps its own dose.
+- Auto-mute is not a limiter. It has no look-ahead and it watches the sample peak, not the true peak.
+- Stereo only.
+- Validated with pluginval and auval. Not tested in specific DAWs.
+
 ## 0.1.0 - 2026-04-08
 
-First release. SPL meter with headphone calibration, NIOSH dose tracking, auto-mute and warnings. VST3, AU and standalone, with an unsigned macOS installer.
+First release. SPL meter with headphone calibration, NIOSH dose tracking, auto-mute and warnings. VST3, AU and standalone, with an unsigned macOS installer. Superseded by 0.2.0: after calibration its meter reads about 5 dB low.

@@ -43,9 +43,11 @@ The calibration is saved with the session. It is valid for that headphone, that 
 
 ## Install
 
-The [v0.1.0 release](../../releases/tag/v0.1.0) has a macOS installer. It predates the fixes in the [changelog](CHANGELOG.md), including a meter that read about 5 dB low after calibration. Build from source to get them.
+The [latest release](../../releases/latest) has a macOS installer, `Earbud-macOS.pkg`. It is a universal build (Apple silicon and Intel) and installs the VST3 and AU into `/Library/Audio/Plug-Ins` and the standalone app into `/Applications`. There are no Linux or Windows binaries. Build from source on those.
 
-The installer is not signed and not notarized. macOS will refuse to open it on a double-click. To run it anyway, try to open it once, then use **System Settings > Privacy & Security > Open Anyway**. It installs the VST3 and AU into `/Library/Audio/Plug-Ins` and the standalone app into `/Applications`.
+The installer is not signed and not notarized. macOS will refuse to open it on a double-click. To run it anyway, try to open it once, then use **System Settings > Privacy & Security > Open Anyway**.
+
+Do not use v0.1.0. Its meter read about 5 dB low after calibration. If you have it installed, install the current release over it. A calibration saved by v0.1.0 is corrected when it loads. The [changelog](CHANGELOG.md) has the details, including a change to the plugin's bus layout.
 
 There is no AAX build, so it does not load in Pro Tools.
 
