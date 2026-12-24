@@ -37,8 +37,9 @@ jobs:
           -DEARBUD_WARNINGS_AS_ERRORS=ON
           -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64"
 
+      # An explicit job count: with Makefiles, a bare --parallel means unlimited jobs.
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel "$(sysctl -n hw.ncpu)"
 
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
