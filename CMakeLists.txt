@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
-project(Earbud VERSION 0.2.0 LANGUAGES C CXX)
+
+# Without this the binaries only load on the macOS version they were built on
+# or newer. It has to be set before project().
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Oldest macOS the binaries load on")
+
+project(Earbud VERSION 0.2.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
