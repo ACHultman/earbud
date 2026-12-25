@@ -2,6 +2,19 @@
 
 Dates are YYYY-MM-DD. Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.2.1 - 2026-12-24
+
+The plugin code is the same as 0.2.0. This fixes how the macOS binaries and the installer are built. If you are coming from v0.1.0, read the 0.2.0 entry below first: it has the calibration fix, the change to the bus layout and what happens to saved state.
+
+### Fixed
+
+- **The 0.2.0 binaries needed macOS 26.** No deployment target was set, so they took the version of the machine that built them. v0.1.0 had the same problem at macOS 15. The target is now macOS 11, and the release build fails if a binary in the installer says otherwise. I have not run it on anything older than macOS 26. What is checked is the minimum version recorded in the binaries.
+- **The installer could put the standalone app in the wrong place.** The 0.1.0 and 0.2.0 packages marked `Earbud.app` relocatable. If another copy of the app was already on the disk, for example in a build directory, the installer wrote to that copy and not to `/Applications`. The plugins were not affected. The bundles are now marked as not relocatable.
+
+### Known limitations
+
+- The VST3 bundle's ad hoc signature does not cover its `moduleinfo.json`, so `codesign --verify` reports a sealed resource as missing or invalid. JUCE writes that file after it signs the bundle. Hosts load the plugin regardless. Signing the release properly will replace that signature.
+
 ## 0.2.0 - 2026-12-24
 
 This release replaces v0.1.0, whose meter read about 5 dB low after calibration. A dose shown by v0.1.0 was roughly a third of the real figure. If you installed v0.1.0, install this over it.

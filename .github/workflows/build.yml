@@ -94,6 +94,10 @@ jobs:
           cp -R build/Earbud_artefacts/Release/Standalone/Earbud.app pkg-root/Applications/
 
       # The installer is not signed and not notarized.
+      #
+      # Some versions of pkgbuild mark an app bundle relocatable unless told
+      # otherwise. The installer then writes to wherever a copy of Earbud.app
+      # already is, such as a build directory, and /Applications gets nothing.
       - name: Build macOS installer (.pkg)
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -101,12 +105,48 @@ jobs:
           else
             VERSION="0.0.0"
           fi
+          pkgbuild --analyze --root pkg-root components.plist
+          count="$(/usr/libexec/PlistBuddy -c Print components.plist | grep -c RootRelativeBundlePath)"
+          if [[ "${count}" != 3 ]]; then
+            echo "::error::Expected 3 bundles in the installer, found ${count}"
+            exit 1
+          fi
+          for index in 0 1 2; do
+            plutil -replace "${index}.BundleIsRelocatable" -bool NO components.plist
+          done
           pkgbuild \
             --root pkg-root \
+            --component-plist components.plist \
             --identifier com.earbudaudio.earbud \
             --version "${VERSION}" \
             --install-location / \
             Earbud-macOS.pkg
+
+      # Checks the file that gets uploaded, not the build directory.
+      - name: Check the installer
+        run: |
+          pkgutil --expand-full Earbud-macOS.pkg pkg-check
+          if grep -q '<relocate>' pkg-check/PackageInfo; then
+            echo "::error::The installer has relocatable bundles"
+            exit 1
+          fi
+          target="$(sed -nE 's/^set\(CMAKE_OSX_DEPLOYMENT_TARGET "([0-9.]+)".*/\1/p' CMakeLists.txt)"
+          plugin_version="$(sed -nE 's/^project\(Earbud VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
+          for bundle in \
+            Applications/Earbud.app \
+            Library/Audio/Plug-Ins/VST3/Earbud.vst3 \
+            Library/Audio/Plug-Ins/Components/Earbud.component
+          do
+            binary="pkg-check/Payload/${bundle}/Contents/MacOS/Earbud"
+            archs="$(lipo -archs "${binary}")"
+            minos="$(otool -l "${binary}" | awk '$1 == "minos" { print $2 }' | sort -u | tr '\n' ' ')"
+            version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "pkg-check/Payload/${bundle}/Contents/Info.plist")"
+            echo "${bundle}: version ${version}, archs ${archs}, minimum macOS ${minos}"
+            if [[ "${archs}" != "x86_64 arm64" || "${minos}" != "${target} " || "${version}" != "${plugin_version}" ]]; then
+              echo "::error::${bundle} is not a universal ${plugin_version} build for macOS ${target}"
+              exit 1
+            fi
+          done
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -293,7 +333,7 @@ jobs:
 
           ## Install (macOS)
 
-          Download \`Earbud-macOS.pkg\` below. It is a universal build for Apple silicon and Intel.
+          Download \`Earbud-macOS.pkg\` below. It is a universal build for Apple silicon and Intel and needs macOS 11 or later.
 
           The installer is not signed and not notarized. Gatekeeper will refuse to open it on a double-click.
           To run it anyway: try to open it once, then go to System Settings > Privacy & Security and click "Open Anyway".
